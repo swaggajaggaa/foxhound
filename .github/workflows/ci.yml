@@ -1,45 +1,61 @@
-name: CI
+name: Build Release
 
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: build-release-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  build:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-      # The version and components pinned in rust-toolchain.toml.
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Cargo and target artifacts
+        uses: Swatinem/rust-cache@v2
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Clippy, diagnostics build
+
+      - name: Clippy with all features
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      # Includes xtask's repository_passes_policy, the asset-policy check.
-      - name: Tests
+
+      - name: Run workspace tests
         run: cargo test --workspace --locked
-      # The BCPack decoder against the format's own tables: they are not in the repository, so this
-      # runs only on a runner that has them (the repository variable VICTORY_BCPACK_TABLES names the
-      # file); elsewhere the job says it did not run.
-      - name: BCPack decoder against the format's tables
+
+      - name: BCPack decoder against format tables
         if: vars.VICTORY_BCPACK_TABLES != ''
         env:
           VICTORY_BCPACK_TABLES: ${{ vars.VICTORY_BCPACK_TABLES }}
           VICTORY_BCPACK_REQUIRE_TABLES: '1'
         run: cargo test -p victory-formats --locked --lib bcpack
-      - name: BCPack decoder not checked against the format's tables
+
+      - name: Warn if BCPack format tables are unset
         if: vars.VICTORY_BCPACK_TABLES == ''
-        run: echo "::warning::The BCPack decoder's tests ran without the format's own tables (the repository variable VICTORY_BCPACK_TABLES is not set); the checks that need them did not run."
+        run: echo "::warning::VICTORY_BCPACK_TABLES is not set; table-backed BCPack tests did not run."
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Upload release executables
+        uses: actions/upload-artifact@v7
+        with:
+          name: foxhound-windows-release
+          path: target/release/*.exe
+          if-no-files-found: error
